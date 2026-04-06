@@ -1,0 +1,189 @@
+---
+title: "Error handling"
+description: "Understanding and handling pklr errors"
+---
+
+All fallible pklr functions return `pklr::Result<T>`, a type alias for `std::result::Result<T, pklr::Error>`. The `Error` enum has one variant per failure category, each carrying enough context to diagnose the problem.
+
+## The `pklr::Result` type alias
+
+```rust
+pub type Result<T> = std::result::Result<T, Error>;
+```
+
+Use `?` to propagate errors up the call stack, or match on the variant when you need to handle specific cases:
+
+```rust
+async fn load_config(path: &Path) -> pklr::Result<serde_json::Value> {
+    let json = pklr::eval_to_json(path).await?;
+    Ok(json)
+}
+```
+
+## Error variants
+
+```rust
+pub enum Error {
+    Io(PathBuf, std::io::Error),
+    Lex    { src: NamedSource<String>, span: SourceOffset, message: String },
+    Parse  { src: NamedSource<String>, span: SourceOffset, message: String },
+    Eval(String),
+    ImportNotFound(String),
+    Unsupported(String),
+}
+```
+
+<Accordion title="Error::Io — file read failures">
+Returned when pklr cannot read a file from disk. The first field is the path that was attempted; the second is the underlying `std::io::Error`.
+
+```rust
+pklr::Error::Io(PathBuf, std::io::Error)
+```
+
+Common causes: the file does not exist, the process lacks read permission, or the path is a directory.
+</Accordion>
+
+<Accordion title="Error::Lex — tokenization errors">
+Returned when the Pkl source contains a character sequence that the lexer cannot tokenize — for example, an unclosed string literal or an invalid numeric literal.
+
+```rust
+pklr::Error::Lex { src, span, message }
+```
+
+`src` is a `miette::NamedSource` containing the full source text and file name. `span` points to the byte offset of the problematic token. `message` describes the error in plain text.
+</Accordion>
+
+<Accordion title="Error::Parse — parsing errors">
+Returned when the token stream is syntactically invalid — for example, a missing closing brace or an unexpected keyword.
+
+```rust
+pklr::Error::Parse { src, span, message }
+```
+
+The fields are identical in shape to `Lex` and carry the same diagnostic context.
+</Accordion>
+
+<Accordion title="Error::Eval — evaluation errors">
+Returned for runtime failures: type mismatches, division by zero, circular references that exceed the maximum import depth (32), failed HTTP requests, and similar conditions.
+
+```rust
+pklr::Error::Eval(String)
+```
+
+The string contains a human-readable description of what went wrong.
+</Accordion>
+
+<Accordion title="Error::ImportNotFound — import resolution failures">
+Returned when a local `import` or `amends` URI refers to a file that does not exist on disk.
+
+```rust
+pklr::Error::ImportNotFound(String)
+```
+
+The string is the resolved absolute or relative path that was not found.
+</Accordion>
+
+<Accordion title="Error::Unsupported — unimplemented Pkl features">
+Returned when the source uses a Pkl feature that pklr does not yet implement.
+
+```rust
+pklr::Error::Unsupported(String)
+```
+
+The string names the unsupported feature.
+</Accordion>
+
+## Pattern matching on errors
+
+Match exhaustively to handle each variant:
+
+```rust
+use pklr::Error;
+use std::path::Path;
+
+async fn evaluate(path: &Path) {
+    match pklr::eval_to_json(path).await {
+        Ok(json) => {
+            println!("{}", serde_json::to_string_pretty(&json).unwrap());
+        }
+        Err(Error::Io(path, e)) => {
+            eprintln!("could not read {}: {e}", path.display());
+        }
+        Err(Error::Lex { message, .. }) => {
+            eprintln!("tokenization error: {message}");
+        }
+        Err(Error::Parse { message, .. }) => {
+            eprintln!("parse error: {message}");
+        }
+        Err(Error::Eval(msg)) => {
+            eprintln!("evaluation error: {msg}");
+        }
+        Err(Error::ImportNotFound(uri)) => {
+            eprintln!("import not found: {uri}");
+        }
+        Err(Error::Unsupported(feature)) => {
+            eprintln!("unsupported feature: {feature}");
+        }
+    }
+}
+```
+
+## Handling missing files gracefully
+
+Check for `Error::Io` or `Error::ImportNotFound` when the file might not exist and a default is acceptable:
+
+```rust
+use pklr::Error;
+use std::path::Path;
+
+async fn load_optional_config(path: &Path) -> pklr::Result<serde_json::Value> {
+    match pklr::eval_to_json(path).await {
+        Ok(json) => Ok(json),
+        Err(Error::Io(_, ref e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            // File is absent — return an empty object as the default.
+            Ok(serde_json::Value::Object(Default::default()))
+        }
+        Err(e) => Err(e),
+    }
+}
+```
+
+## Pretty diagnostic output with miette
+
+`Error::Lex` and `Error::Parse` implement `miette::Diagnostic`. Printing them with the `{:?}` format activates miette's source-context rendering, which shows the relevant source snippet with a caret pointing at the error location:
+
+```rust
+match pklr::eval_to_json(Path::new("config.pkl")).await {
+    Ok(json) => println!("{json}"),
+    Err(e)   => eprintln!("{e:?}"),  // miette pretty-print with source context
+}
+```
+
+Use `{}` (the `Display` format) for a single-line message without source context:
+
+```rust
+Err(e) => eprintln!("pklr error: {e}"),
+```
+
+<Tip>
+In binaries that use `miette`'s `fancy` feature, set the panic/error hook with `miette::set_hook` to get rich terminal output automatically for all reported errors.
+</Tip>
+
+## Propagating errors with `?`
+
+`pklr::Result` is a standard `std::result::Result`, so `?` works anywhere the enclosing function returns a compatible result type:
+
+```rust
+use std::path::Path;
+
+async fn run() -> pklr::Result<()> {
+    let json = pklr::eval_to_json(Path::new("hk.pkl")).await?;
+    let branch = json["default_branch"]
+        .as_str()
+        .unwrap_or("main");
+    println!("branch: {branch}");
+    Ok(())
+}
+```
+
+To convert `pklr::Error` into `Box<dyn std::error::Error>` or `anyhow::Error`, pklr's `Error` type implements `std::error::Error`, so both conversions work with standard `From`/`Into` machinery.

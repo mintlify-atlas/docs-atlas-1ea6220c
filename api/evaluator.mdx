@@ -1,0 +1,172 @@
+---
+title: "Evaluator"
+description: "Low-level Pkl evaluator with full configuration control"
+---
+
+The `Evaluator` struct gives you direct control over every aspect of Pkl evaluation: the base path for local imports, the HTTP client used for remote imports, and URL rewrite rules. The top-level [`eval_to_json`](/api/eval-to-json) functions are convenience wrappers that construct and drive an `Evaluator` internally.
+
+## `Evaluator`
+
+```rust
+pub struct Evaluator { /* private fields */ }
+```
+
+Use `Evaluator` directly when you need to reuse a single evaluator across multiple files, inspect the intermediate `Value` before converting to JSON, or apply `output.renderer.converters` transforms manually.
+
+---
+
+## Methods
+
+### `new`
+
+```rust
+pub fn new() -> Self
+```
+
+Create a new `Evaluator` with default settings: base path set to `"."`, a default `reqwest::Client`, no HTTP rewrites, and a max import depth of 32.
+
+---
+
+### `set_base_path`
+
+```rust
+pub fn set_base_path(&mut self, path: &Path)
+```
+
+Set the directory used to resolve relative imports. When you call [`eval_source`](#eval_source), any `import "relative/path.pkl"` in the source is resolved relative to this path.
+
+<ParamField path="path" type="&Path" required>
+  Directory to use as the base for relative import resolution. Typically the parent of the `.pkl`
+  file being evaluated.
+</ParamField>
+
+<Note>
+  `eval_to_json_with_options` automatically sets the base path to `path.parent()`. If you use
+  `Evaluator` directly, you must call `set_base_path` yourself before evaluating any file that
+  contains relative imports.
+</Note>
+
+---
+
+### `set_http_client`
+
+```rust
+pub fn set_http_client(&mut self, client: reqwest::Client)
+```
+
+Replace the default HTTP client with a custom one. Use this to configure proxies, custom CA certificates, connection timeouts, or any other transport-level settings.
+
+<ParamField path="client" type="reqwest::Client" required>
+  A fully configured `reqwest::Client`. The evaluator takes ownership and uses this client for all
+  subsequent `https://` and `http://` import fetches.
+</ParamField>
+
+<Tip>
+  `pklr` re-exports `reqwest`, so you do not need a separate `reqwest` entry in your
+  `Cargo.toml`. Use `pklr::reqwest::Client::builder()` to build a client.
+</Tip>
+
+---
+
+### `set_http_rewrites`
+
+```rust
+pub fn set_http_rewrites(&mut self, rules: &[String])
+```
+
+Install HTTP URL rewrite rules. When the evaluator fetches a remote URL, it checks each rule in order and replaces the longest matching source prefix with the corresponding target prefix. This mirrors the `--http-rewrite` flag of the `pkl` CLI.
+
+<ParamField path="rules" type="&[String]" required>
+  Slice of rewrite rules. Each rule must be a string in `"source_prefix=target_prefix"` format.
+  Rules with a missing `=` or an empty source prefix are silently ignored with a warning to
+  stderr.
+</ParamField>
+
+Rules with a missing `=` or an empty source prefix are silently skipped with a message to stderr. When multiple rules match a URL, the one with the longest source prefix wins.
+
+---
+
+### `eval_source`
+
+```rust
+pub async fn eval_source(&mut self, source: &str, path: &Path) -> Result<Value>
+```
+
+Lex, parse, and evaluate Pkl source text, returning the result as a [`Value`](/api/value).
+
+<ParamField path="source" type="&str" required>
+  The Pkl source text to evaluate.
+</ParamField>
+
+<ParamField path="path" type="&Path" required>
+  The path associated with this source. Used as the file name in error messages and as the key
+  in the import cache to prevent duplicate evaluation.
+</ParamField>
+
+**Returns** `Result<Value>` — the evaluated top-level object.
+
+<Warning>
+  Calling `eval_source` clears any previously registered `output.renderer.converters`. If the
+  evaluated module defines converters, call [`apply_converters`](#apply_converters) after
+  `eval_source` to apply them.
+</Warning>
+
+---
+
+### `apply_converters`
+
+```rust
+pub async fn apply_converters(&mut self, value: Value) -> Result<Value>
+```
+
+Walk a `Value` tree and apply any `output.renderer.converters` that were registered during the most recent `eval_source` call. If no converters were defined, the value is returned unchanged.
+
+<ParamField path="value" type="Value" required>
+  The value tree to transform, typically the output of `eval_source`.
+</ParamField>
+
+**Returns** `Result<Value>` — the transformed value tree.
+
+---
+
+## Complete example
+
+The following example evaluates a Pkl file using `Evaluator` directly, applies any converters defined in the module, then converts the result to JSON.
+
+```rust
+use std::path::Path;
+use std::time::Duration;
+use pklr::{Evaluator, reqwest};
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let path = Path::new("config/app.pkl");
+    let source = std::fs::read_to_string(path)
+        .map_err(|e| pklr::Error::Io(path.to_path_buf(), e))?;
+
+    // Build a client with a 10-second timeout
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("failed to build HTTP client");
+
+    let mut evaluator = Evaluator::new();
+    evaluator.set_base_path(path.parent().unwrap_or(Path::new(".")));
+    evaluator.set_http_client(client);
+    evaluator.set_http_rewrites(&[
+        "https://pkl-lang.org=https://mirror.internal/pkl".to_string(),
+    ]);
+
+    // Evaluate source → Value
+    let value = evaluator.eval_source(&source, path).await?;
+
+    // Apply output.renderer.converters if present
+    let value = evaluator.apply_converters(value).await?;
+
+    // Convert to serde_json::Value
+    let json = value.to_json();
+    println!("{}", serde_json::to_string_pretty(&json)?);
+
+    Ok(())
+}
+```

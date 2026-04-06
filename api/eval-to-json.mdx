@@ -1,0 +1,221 @@
+---
+title: "eval_to_json"
+description: "Evaluate a Pkl file and return its contents as serde_json::Value"
+---
+
+Evaluate a `.pkl` file to a `serde_json::Value`. Three variants are available depending on how much control you need over the HTTP client and rewrite rules.
+
+<Tabs>
+  <Tab title="eval_to_json">
+
+## `eval_to_json`
+
+The primary entry point. Uses a default HTTP client with no rewrites.
+
+```rust
+pub async fn eval_to_json(path: &Path) -> Result<serde_json::Value>
+```
+
+### Parameters
+
+<ParamField path="path" type="&Path" required>
+  Path to the `.pkl` file to evaluate.
+</ParamField>
+
+### Example
+
+```rust
+use std::path::Path;
+use pklr::eval_to_json;
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let value = eval_to_json(Path::new("config.pkl")).await?;
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+```
+
+  </Tab>
+  <Tab title="eval_to_json_with_client">
+
+## `eval_to_json_with_client`
+
+Accepts a custom `reqwest::Client` for proxy configuration, custom CA certificates, or other transport-level settings. Pass `None` to use the default client.
+
+```rust
+pub async fn eval_to_json_with_client(
+    path: &Path,
+    client: Option<reqwest::Client>,
+) -> Result<serde_json::Value>
+```
+
+### Parameters
+
+<ParamField path="path" type="&Path" required>
+  Path to the `.pkl` file to evaluate.
+</ParamField>
+
+<ParamField path="client" type="Option<reqwest::Client>" required>
+  Custom HTTP client. Pass `None` to use the default client.
+</ParamField>
+
+### Example
+
+```rust
+use std::path::Path;
+use pklr::{eval_to_json_with_client, reqwest};
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(false)
+        .build()
+        .unwrap();
+
+    let value = eval_to_json_with_client(
+        Path::new("config.pkl"),
+        Some(client),
+    ).await?;
+
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+```
+
+<Note>
+  `pklr` re-exports `reqwest` so you do not need a separate `reqwest` dependency in your `Cargo.toml`.
+</Note>
+
+  </Tab>
+  <Tab title="eval_to_json_with_options">
+
+## `eval_to_json_with_options`
+
+Full configuration via [`EvalOptions`](#evaloptions). Use this when you need both a custom HTTP client and HTTP URL rewrites.
+
+```rust
+pub async fn eval_to_json_with_options(
+    path: &Path,
+    options: EvalOptions,
+) -> Result<serde_json::Value>
+```
+
+### Parameters
+
+<ParamField path="path" type="&Path" required>
+  Path to the `.pkl` file to evaluate.
+</ParamField>
+
+<ParamField path="options" type="EvalOptions" required>
+  Configuration struct. See [`EvalOptions`](#evaloptions) below.
+</ParamField>
+
+### Example
+
+```rust
+use std::path::Path;
+use pklr::{eval_to_json_with_options, EvalOptions, reqwest};
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let client = reqwest::Client::builder()
+        .build()
+        .unwrap();
+
+    let options = EvalOptions {
+        client: Some(client),
+        http_rewrites: vec![
+            "https://pkl.example.com=https://internal.mirror.example.com".to_string(),
+        ],
+    };
+
+    let value = eval_to_json_with_options(Path::new("config.pkl"), options).await?;
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+```
+
+  </Tab>
+</Tabs>
+
+---
+
+## EvalOptions
+
+Configuration struct passed to `eval_to_json_with_options`.
+
+```rust
+#[derive(Default)]
+pub struct EvalOptions {
+    pub client: Option<reqwest::Client>,
+    pub http_rewrites: Vec<String>,
+}
+```
+
+<ParamField path="client" type="Option<reqwest::Client>" default="None">
+  Custom HTTP client used for all remote imports. Useful for proxy configuration, custom CA
+  certificates, or timeout settings. Defaults to `None`, which uses the default `reqwest` client.
+</ParamField>
+
+<ParamField path="http_rewrites" type="Vec<String>" default="[]">
+  HTTP URL rewrite rules in `"source_prefix=target_prefix"` format. Matches the behavior of the
+  `pkl` CLI's `--http-rewrite` flag: the longest matching prefix wins. Useful for redirecting
+  public Pkl module URLs to an internal mirror.
+</ParamField>
+
+### Rewrite rule format
+
+Each entry in `http_rewrites` must be a single string with exactly one `=` separating the source prefix from the target prefix:
+
+```
+https://example.com/modules=https://internal.mirror/modules
+```
+
+A request to `https://example.com/modules/foo.pkl` is rewritten to `https://internal.mirror/modules/foo.pkl`.
+
+<Tip>
+  When multiple rules could match, the longest source prefix wins. This mirrors the behavior of
+  the official `pkl` CLI.
+</Tip>
+
+---
+
+## Complete example
+
+The following shows a realistic setup with a custom HTTP client and URL rewrites:
+
+```rust
+use std::path::Path;
+use std::time::Duration;
+use pklr::{eval_to_json_with_options, EvalOptions, reqwest};
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    // Build a client with a custom timeout and CA bundle
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("failed to build HTTP client");
+
+    let options = EvalOptions {
+        client: Some(client),
+        // Redirect public Pkl stdlib imports to an internal mirror
+        http_rewrites: vec![
+            "https://pkl-lang.org/package-docs=https://mirror.internal/pkl-docs".to_string(),
+            "https://raw.githubusercontent.com/apple/pkl=https://mirror.internal/pkl-github".to_string(),
+        ],
+    };
+
+    let path = Path::new("deploy/production.pkl");
+    let config = eval_to_json_with_options(path, options).await?;
+
+    println!("{}", serde_json::to_string_pretty(&config)?);
+    Ok(())
+}
+```
+
+<Warning>
+  `eval_to_json_with_options` reads the file at `path` synchronously before starting async
+  evaluation. Ensure the path exists and is readable before calling this function.
+</Warning>

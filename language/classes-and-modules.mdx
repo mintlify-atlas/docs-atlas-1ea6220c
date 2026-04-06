@@ -1,0 +1,268 @@
+---
+title: "Classes and modules"
+description: "Defining classes and working with modules"
+---
+
+## Class definitions
+
+Define a class with `class Name { }`. Each property has a type annotation and an optional default value:
+
+```pkl
+class Person {
+    name: String
+    age:  Int = 0
+}
+```
+
+Instantiate a class with `new ClassName { }`. Properties without defaults must be supplied; properties with defaults can be omitted:
+
+```pkl
+x = new Person {
+    name = "Alice"
+}
+```
+
+```json
+{ "x": { "name": "Alice", "age": 0 } }
+```
+
+## Instantiation with `new`
+
+Instantiate with any combination of overrides:
+
+```pkl
+class Config {
+    debug: Boolean = false
+    port:  Int     = 8080
+    host:  String  = "localhost"
+}
+
+x = new Config {
+    debug = true
+}
+```
+
+```json
+{ "x": { "debug": true, "port": 8080, "host": "localhost" } }
+```
+
+## Open classes
+
+By default, a class rejects any property not declared in its definition. Mark it `open` to allow extra properties:
+
+```pkl
+open class Config {
+    port: Int = 8080
+}
+
+x = new Config {
+    port = 9090
+    host = "localhost"
+}
+```
+
+```json
+{ "x": { "port": 9090, "host": "localhost" } }
+```
+
+A non-`open` class produces a runtime error if you add an undeclared property:
+
+```pkl
+class Config { port: Int = 8080 }
+
+// Fails: "non-open class Config does not allow property 'host'"
+x = new Config { port = 9090, host = "localhost" }
+```
+
+## Class inheritance with `extends`
+
+Use `extends` to inherit all properties and defaults from a parent class:
+
+```pkl
+class Animal {
+    name: String = "unknown"
+    legs: Int    = 4
+}
+
+class Dog extends Animal {
+    breed: String = "mixed"
+}
+
+x = new Dog { name = "Rex" }
+```
+
+```json
+{ "x": { "name": "Rex", "legs": 4, "breed": "mixed" } }
+```
+
+A child class can override a parent's default:
+
+```pkl
+class Base       { port: Int = 8080; host: String = "localhost" }
+class Production extends Base { port: Int = 443; tls: Boolean = true }
+
+x = new Production {}
+```
+
+```json
+{ "x": { "port": 443, "host": "localhost", "tls": true } }
+```
+
+## Type annotations
+
+Property types are declared with `: TypeName`. Use `?` for nullable types and `|` for union types:
+
+```pkl
+class Step {
+    name:    String
+    timeout: Int?                    = null
+    glob:    String | List<String>   = List()
+}
+```
+
+## Modifiers
+
+Modifiers appear before the property name or type annotation:
+
+| Modifier   | Effect |
+|------------|--------|
+| `local`    | Not serialized; available only within the current scope |
+| `hidden`   | Not serialized; accessible to other properties in the same scope |
+| `const`    | Cannot be overridden in an `amends` file |
+| `fixed`    | Signals semantic immutability; evaluated normally |
+| `abstract` | Parses without error; may have a default value |
+| `open`     | On a class: allows extra properties when instantiated |
+| `external` | Must be assigned a value before the module is evaluated |
+
+```pkl
+hidden  secret  = "abc123"
+const   version = 1
+fixed   build   = 42
+
+derived = secret + "-derived"
+```
+
+```json
+{ "derived": "abc123-derived", "version": 1, "build": 42 }
+```
+
+## Module amends
+
+`amends "path.pkl"` at the top of a file applies the current file's properties on top of the base module:
+
+```pkl
+amends "base.pkl"
+
+name = "override"
+// version and enabled are inherited from base.pkl
+```
+
+<Note>
+`const` properties in the base file cannot be overridden by an amending file.
+</Note>
+
+## Module extends
+
+`extends "path.pkl"` is similar to `amends` but also makes the base module's class definitions available as constructors in the child module:
+
+```pkl
+extends "base_module.pkl"
+
+default_name = "extended"
+extra        = "new property"
+x = new Config { debug = true }
+```
+
+## `this` and `outer`
+
+`this` refers to the current object. In a nested object, `this` refers to the inner object:
+
+```pkl
+data {
+    x = 1
+    y = this.x + 1
+}
+```
+
+```json
+{ "data": { "x": 1, "y": 2 } }
+```
+
+`outer` accesses the enclosing object's scope from a nested body:
+
+```pkl
+local prefix = "test"
+
+data {
+    local before = "\(prefix)-data"
+    inner {
+        name = outer.before
+    }
+}
+```
+
+```json
+{ "data": { "inner": { "name": "test-data" } } }
+```
+
+## `super`
+
+Inside a child class, `super.field` reads the parent class's default for that field:
+
+```pkl
+class Base  { greeting: String = "hello" }
+class Child extends Base {
+    greeting: String = super.greeting + " world"
+}
+
+x = new Child {}
+```
+
+```json
+{ "x": { "greeting": "hello world" } }
+```
+
+## Type aliases
+
+`typealias` defines an alias for an existing type. When the alias resolves to a class, it acts as an alternative constructor:
+
+```pkl
+class Server { host: String = "localhost"; port: Int = 8080 }
+
+typealias Srv = Server
+
+x = new Srv { port = 3000 }
+```
+
+```json
+{ "x": { "host": "localhost", "port": 3000 } }
+```
+
+Type aliases can include constraints (evaluated with `is` / `as`):
+
+```pkl
+typealias PositiveInt = Int(this > 0)
+
+a = 42 is PositiveInt   // true
+b = -1 is PositiveInt   // false
+```
+
+## Type constraints with `is` / `as`
+
+Use inline constraints with a predicate in parentheses after the type name. Inside the constraint `this` refers to the value being tested:
+
+```pkl
+local x = 8080
+local s = "hi"
+
+a = x is Int(this >= 1 && this <= 65535)   // true
+b = s is String(length <= 5)               // true
+c = s is String(!isEmpty)                  // true
+```
+
+`as` casts the value or fails:
+
+```pkl
+result = 42 as Int(this > 0)   // 42
+// -1 as Int(this > 0) fails: "cannot cast"
+```

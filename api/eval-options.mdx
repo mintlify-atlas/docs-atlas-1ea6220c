@@ -1,0 +1,138 @@
+---
+title: "EvalOptions"
+description: "Configuration options for the pkl evaluator"
+---
+
+`EvalOptions` is passed to [`eval_to_json_with_options`](/api/eval-to-json) to configure the HTTP client and URL rewrite rules used during evaluation. All fields are optional — use struct update syntax with `Default::default()` to set only what you need.
+
+## `EvalOptions`
+
+```rust
+#[derive(Default)]
+pub struct EvalOptions {
+    pub client: Option<reqwest::Client>,
+    pub http_rewrites: Vec<String>,
+}
+```
+
+---
+
+## Fields
+
+<ParamField path="client" type="Option<reqwest::Client>" default="None">
+  Custom HTTP client used for all remote imports (`https://` and `http://` URIs). Useful for
+  configuring proxies, custom CA certificates, or connection timeouts. When `None`, a default
+  `reqwest::Client` is used.
+</ParamField>
+
+<ParamField path="http_rewrites" type="Vec<String>" default="[]">
+  HTTP URL rewrite rules in `"source_prefix=target_prefix"` format. Matches the behavior of the
+  `pkl` CLI's `--http-rewrite` flag: when a URL matches a source prefix, the prefix is replaced
+  with the corresponding target prefix. The longest matching prefix wins. An empty `Vec` means no
+  rewrites are applied.
+</ParamField>
+
+<Note>
+  `pklr` re-exports `reqwest` so you do not need a separate `reqwest` dependency in your
+  `Cargo.toml`. Use `pklr::reqwest::Client::builder()` to build a client.
+</Note>
+
+---
+
+## Rewrite rule format
+
+Each string in `http_rewrites` must contain exactly one `=` separating the source prefix from the target prefix:
+
+```
+https://example.com/modules=https://mirror.internal/modules
+```
+
+A request to `https://example.com/modules/config.pkl` is rewritten to `https://mirror.internal/modules/config.pkl`. Rules with a missing `=` or an empty source prefix are silently ignored with a message to stderr.
+
+<Tip>
+  When multiple rules could match the same URL, the rule with the longest source prefix wins.
+  This is consistent with the official `pkl` CLI behavior.
+</Tip>
+
+---
+
+## Examples
+
+### Default options
+
+Use `Default::default()` to pass zero configuration:
+
+```rust
+use pklr::{eval_to_json_with_options, EvalOptions};
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let value = eval_to_json_with_options(
+        Path::new("config.pkl"),
+        EvalOptions::default(),
+    ).await?;
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+```
+
+### Custom client with struct update syntax
+
+Set only the fields you care about and let `Default` fill in the rest:
+
+```rust
+use pklr::{eval_to_json_with_options, EvalOptions, reqwest};
+use std::path::Path;
+use std::time::Duration;
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("failed to build HTTP client");
+
+    let options = EvalOptions {
+        client: Some(client),
+        ..Default::default()
+    };
+
+    let value = eval_to_json_with_options(Path::new("config.pkl"), options).await?;
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+```
+
+### Custom CA certificate
+
+Load a PEM-encoded CA bundle and use it for all HTTPS imports:
+
+```rust
+use pklr::{eval_to_json_with_options, EvalOptions, reqwest};
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let pem = std::fs::read("/etc/ssl/certs/internal-ca.pem")
+        .expect("failed to read CA bundle");
+    let cert = reqwest::Certificate::from_pem(&pem)
+        .expect("failed to parse CA certificate");
+
+    let client = reqwest::Client::builder()
+        .add_root_certificate(cert)
+        .build()
+        .expect("failed to build HTTP client");
+
+    let options = EvalOptions {
+        client: Some(client),
+        http_rewrites: vec![
+            "https://pkl-lang.org=https://pkl-mirror.internal".to_string(),
+        ],
+    };
+
+    let value = eval_to_json_with_options(Path::new("config.pkl"), options).await?;
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+```

@@ -1,0 +1,159 @@
+---
+title: "Error"
+description: "Error types returned by pklr"
+---
+
+All fallible pklr functions return `Result<T>`, which is a type alias for `std::result::Result<T, Error>`. The `Error` enum covers every failure mode from file I/O through lexing, parsing, evaluation, import resolution, and unsupported features.
+
+## `Result<T>`
+
+```rust
+pub type Result<T> = std::result::Result<T, Error>;
+```
+
+---
+
+## `Error`
+
+```rust
+#[derive(Debug, miette::Diagnostic, thiserror::Error)]
+pub enum Error {
+    Io(PathBuf, std::io::Error),
+    Lex { src: NamedSource<String>, span: miette::SourceOffset, message: String },
+    Parse { src: NamedSource<String>, span: miette::SourceOffset, message: String },
+    Eval(String),
+    ImportNotFound(String),
+    Unsupported(String),
+}
+```
+
+`Error` implements `miette::Diagnostic`, so `Lex` and `Parse` errors can be printed with full source context and highlighted spans when you use a miette-aware reporter.
+
+---
+
+## Variants
+
+<AccordionGroup>
+  <Accordion title="Error::Io(PathBuf, std::io::Error)">
+    A file could not be read from disk. The first field is the path that was attempted; the second
+    is the underlying `std::io::Error`.
+
+    **Display:** `IO error reading {path}: {io_error}`
+
+    ```rust
+    // Returned by eval_to_json, eval_to_json_with_options, and analyze_imports
+    // when std::fs::read_to_string fails.
+    ```
+  </Accordion>
+
+  <Accordion title="Error::Lex { src, span, message }">
+    The lexer encountered a character or sequence it could not tokenize.
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `src` | `miette::NamedSource<String>` | Full source text with file name, for diagnostic rendering |
+    | `span` | `miette::SourceOffset` | Byte offset of the invalid token |
+    | `message` | `String` | Human-readable description of the problem |
+
+    **Display:** the `message` string
+
+    <Note>
+      `Lex` carries a `miette::NamedSource` so that tools using a miette error reporter (such as
+      `miette::GraphicalReportHandler`) can print the offending line with a caret pointing at the
+      exact character.
+    </Note>
+  </Accordion>
+
+  <Accordion title="Error::Parse { src, span, message }">
+    The parser received a valid token sequence that does not form a legal Pkl construct.
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `src` | `miette::NamedSource<String>` | Full source text with file name, for diagnostic rendering |
+    | `span` | `miette::SourceOffset` | Byte offset of the unexpected token |
+    | `message` | `String` | Human-readable description of the problem |
+
+    **Display:** the `message` string
+
+    <Note>
+      Like `Lex`, `Parse` carries a `NamedSource` for pretty miette diagnostics. Both variants
+      implement `miette::Diagnostic` via the derive macro.
+    </Note>
+  </Accordion>
+
+  <Accordion title="Error::Eval(String)">
+    A runtime error during evaluation: type mismatches, undefined variables, failed `read()`
+    calls, environment variable lookup failures, and similar runtime conditions.
+
+    **Display:** `Eval error: {message}`
+  </Accordion>
+
+  <Accordion title="Error::ImportNotFound(String)">
+    An `import` statement referenced a path or URI that could not be resolved to a module.
+
+    **Display:** `Import not found: {uri}`
+  </Accordion>
+
+  <Accordion title="Error::Unsupported(String)">
+    The Pkl source used a language feature that pklr does not yet implement.
+
+    **Display:** `Unsupported feature: {description}`
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Pattern matching example
+
+```rust
+use std::path::Path;
+use pklr::{eval_to_json, Error};
+
+#[tokio::main]
+async fn main() {
+    match eval_to_json(Path::new("config.pkl")).await {
+        Ok(value) => {
+            println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        }
+        Err(Error::Io(path, io_err)) => {
+            eprintln!("could not read {}: {}", path.display(), io_err);
+        }
+        Err(Error::Lex { message, .. }) => {
+            eprintln!("tokenization error: {message}");
+        }
+        Err(Error::Parse { message, .. }) => {
+            eprintln!("parse error: {message}");
+        }
+        Err(Error::Eval(msg)) => {
+            eprintln!("evaluation error: {msg}");
+        }
+        Err(Error::ImportNotFound(uri)) => {
+            eprintln!("import not found: {uri}");
+        }
+        Err(Error::Unsupported(feature)) => {
+            eprintln!("unsupported feature: {feature}");
+        }
+    }
+}
+```
+
+---
+
+## Pretty diagnostics with miette
+
+`Lex` and `Parse` errors implement `miette::Diagnostic`. Use `miette::GraphicalReportHandler` to render them with source context:
+
+```rust
+use miette::GraphicalReportHandler;
+use pklr::Error;
+
+fn print_error(err: &Error) {
+    let mut out = String::new();
+    GraphicalReportHandler::new()
+        .render_report(&mut out, err)
+        .unwrap();
+    eprintln!("{out}");
+}
+```
+
+For `Io`, `Eval`, `ImportNotFound`, and `Unsupported` variants, standard `Display` formatting (`eprintln!("{err}")`) is sufficient.

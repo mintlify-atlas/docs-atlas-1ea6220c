@@ -1,0 +1,245 @@
+---
+title: "Value"
+description: "The pklr runtime value type"
+---
+
+`Value` is the runtime representation of any Pkl value produced by evaluation. It maps directly onto Pkl's type system and can be converted to `serde_json::Value` via [`to_json`](#to_json).
+
+## `Value`
+
+```rust
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Value {
+    #[default]
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+    Object(IndexMap<String, Value>, Option<Arc<ObjectSource>>),
+    List(Vec<Value>),
+    Lambda(Vec<String>, Expr, IndexMap<String, Value>),
+}
+```
+
+---
+
+## Variants
+
+<AccordionGroup>
+  <Accordion title="Value::Null">
+    Represents Pkl's `null`. The default variant.
+
+    ```rust
+    let v = Value::Null;
+    assert_eq!(v.to_json(), serde_json::Value::Null);
+    ```
+  </Accordion>
+
+  <Accordion title="Value::Bool(bool)">
+    A boolean value.
+
+    ```rust
+    let v = Value::Bool(true);
+    assert_eq!(v.to_json(), serde_json::json!(true));
+    ```
+  </Accordion>
+
+  <Accordion title="Value::Int(i64)">
+    A 64-bit signed integer. Pkl integers that fit in `i64` are represented here.
+
+    ```rust
+    let v = Value::Int(42);
+    assert_eq!(v.to_json(), serde_json::json!(42));
+    ```
+  </Accordion>
+
+  <Accordion title="Value::Float(f64)">
+    A 64-bit floating-point number.
+
+    <Warning>
+      `NaN` and `Infinity` are not representable in JSON. Both serialize to `null` via
+      `to_json`, because `serde_json` maps non-finite floats to `null`.
+    </Warning>
+
+    ```rust
+    let v = Value::Float(3.14);
+    assert_eq!(v.to_json(), serde_json::json!(3.14));
+    ```
+  </Accordion>
+
+  <Accordion title="Value::String(String)">
+    A UTF-8 string.
+
+    ```rust
+    let v = Value::String("hello".to_string());
+    assert_eq!(v.as_str(), Some("hello"));
+    ```
+  </Accordion>
+
+  <Accordion title="Value::Object(IndexMap<String, Value>, Option<Arc<ObjectSource>>)">
+    An ordered string-keyed map. Represents both Pkl objects and string-keyed Mappings. Key
+    insertion order is preserved via `IndexMap`.
+
+    The second field, `Option<Arc<ObjectSource>>`, stores the original AST entries and scope
+    needed for late-binding amendment. It is `None` for objects created from `serde_json::Value`
+    or after merging.
+
+    ```rust
+    use indexmap::IndexMap;
+
+    let mut map = IndexMap::new();
+    map.insert("host".to_string(), Value::String("localhost".to_string()));
+    map.insert("port".to_string(), Value::Int(5432));
+
+    let v = Value::Object(map, None);
+    ```
+  </Accordion>
+
+  <Accordion title="Value::List(Vec<Value>)">
+    An ordered list of values. Represents Pkl `Listing` values.
+
+    ```rust
+    let v = Value::List(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+    assert_eq!(v.to_json(), serde_json::json!([1, 2, 3]));
+    ```
+  </Accordion>
+
+  <Accordion title="Value::Lambda(...)">
+    A first-class function value: captured parameter names, body expression, and lexical scope.
+    Lambdas are not directly representable in JSON.
+
+    <Note>
+      `Lambda` serializes as the string `"<lambda>"` when `to_json` is called. You will not
+      normally encounter this variant unless you inspect `output.renderer.converters` entries
+      before they are applied.
+    </Note>
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Methods
+
+### `to_json`
+
+```rust
+pub fn to_json(&self) -> serde_json::Value
+```
+
+Recursively convert this `Value` to a `serde_json::Value`.
+
+| `Value` variant | JSON output |
+|---|---|
+| `Null` | `null` |
+| `Bool(b)` | `true` / `false` |
+| `Int(n)` | number |
+| `Float(f)` | number (`NaN`/`Infinity` → `null`) |
+| `String(s)` | string |
+| `Object(map, _)` | object (key order preserved) |
+| `List(items)` | array |
+| `Lambda(..)` | `"<lambda>"` |
+
+---
+
+### `as_str`
+
+```rust
+pub fn as_str(&self) -> Option<&str>
+```
+
+Return the inner string slice if the value is `Value::String`, otherwise `None`.
+
+```rust
+let v = Value::String("world".to_string());
+assert_eq!(v.as_str(), Some("world"));
+
+let n = Value::Int(1);
+assert_eq!(n.as_str(), None);
+```
+
+---
+
+### `as_object_mut`
+
+```rust
+pub fn as_object_mut(&mut self) -> Option<&mut IndexMap<String, Value>>
+```
+
+Return a mutable reference to the inner map if the value is `Value::Object`, otherwise `None`. Use this to add, remove, or update keys on an object in place.
+
+```rust
+let mut v = Value::Object(indexmap::IndexMap::new(), None);
+if let Some(map) = v.as_object_mut() {
+    map.insert("injected".to_string(), Value::Bool(true));
+}
+```
+
+---
+
+### `merge`
+
+```rust
+pub fn merge(&mut self, other: Value)
+```
+
+Merge `other` into `self`. For two `Object` values, keys from `other` are inserted into `self`, overwriting any existing keys with the same name. For all other combinations, `self` is replaced entirely by `other`.
+
+<ParamField path="other" type="Value" required>
+  The value to merge in. For objects, its keys win over existing keys in `self`.
+</ParamField>
+
+```rust
+let mut base = Value::from(serde_json::json!({ "a": 1, "b": 2 }));
+let overlay = Value::from(serde_json::json!({ "b": 99, "c": 3 }));
+base.merge(overlay);
+// base is now { "a": 1, "b": 99, "c": 3 }
+```
+
+---
+
+## `From<serde_json::Value>`
+
+`Value` implements `From<serde_json::Value>`, so you can convert JSON values into the pklr
+runtime representation:
+
+```rust
+impl From<serde_json::Value> for Value
+```
+
+| `serde_json::Value` | `Value` |
+|---|---|
+| `Null` | `Value::Null` |
+| `Bool(b)` | `Value::Bool(b)` |
+| `Number` (integer) | `Value::Int(i64)` |
+| `Number` (other) | `Value::Float(f64)` |
+| `String(s)` | `Value::String(s)` |
+| `Array(a)` | `Value::List(...)` |
+| `Object(o)` | `Value::Object(...)` |
+
+---
+
+## Pattern matching example
+
+Match on `Value` before converting to JSON to handle specific cases:
+
+```rust
+use pklr::Value;
+
+fn describe(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => format!("bool: {b}"),
+        Value::Int(n) => format!("int: {n}"),
+        Value::Float(f) => format!("float: {f}"),
+        Value::String(s) => format!("string: {s:?}"),
+        Value::Object(map, _) => format!("object with {} keys", map.len()),
+        Value::List(items) => format!("list of {} items", items.len()),
+        Value::Lambda(..) => "<lambda>".to_string(),
+    }
+}
+
+// Convert to JSON only after inspecting the value
+let json = value.to_json();
+println!("{}", serde_json::to_string_pretty(&json)?);
+```

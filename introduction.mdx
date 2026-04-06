@@ -1,0 +1,76 @@
+---
+title: "Introduction"
+description: "What pklr is and why you'd use it"
+---
+
+pklr is a pure Rust parser and evaluator for [Apple's Pkl configuration language](https://pkl-lang.org/). It reads `.pkl` files and produces `serde_json::Value` output — no external binary, no CLI, no subprocess.
+
+## What pklr does
+
+Pkl is a programmable configuration language with types, classes, imports, and expressions. pklr brings that evaluation capability directly into your Rust process. You call an async function, pass a file path, and get back JSON.
+
+```rust
+use pklr::eval_to_json;
+
+let json = eval_to_json(std::path::Path::new("config.pkl")).await?;
+println!("{}", json["host"]);
+```
+
+## Architecture
+
+pklr is a classic three-stage interpreter written entirely in Rust:
+
+```
+Source (.pkl) → lexer.rs → parser.rs → eval.rs → value.rs → serde_json::Value
+```
+
+- **Lexer** (`src/lexer.rs`) — Tokenizes source text. Handles 80+ token kinds including string literals (double-quoted, triple-quoted multiline, custom delimiters like `#"..."#`), number formats (decimal, hex, octal, binary), and all Pkl operators.
+- **Parser** (`src/parser.rs`) — Builds an AST from tokens. Key types are `Module` (top-level file), `Entry` (property, generator, spread), and `Expr` (all expression forms).
+- **Evaluator** (`src/eval.rs`) — Walks the AST with a scope chain. Two-pass: collects `local` variables first, then evaluates non-local entries. Max recursion depth of 32.
+- **Value** (`src/value.rs`) — The `Value` enum (`Null`, `Bool`, `Int`, `Float`, `String`, `Object`, `List`). Uses `IndexMap` for ordered object keys. Converts to `serde_json::Value`.
+
+## Supported features
+
+- String interpolation, lambdas, and higher-order methods (`map`, `filter`, `fold`)
+- Local variables (`local x = ...`)
+- Object literals, amendment, and spread (`...`)
+- `import` and `amends` resolution for local files
+- HTTP, HTTPS, and `package://` remote imports
+- `read()` and `read?()` resource readers (`file://`, `env:`, `http://`)
+- Class definitions, `extends`, and `super`
+- Type aliases (`typealias`) and type expressions (`is`, `as`)
+- Built-in functions: `List()`, `Map()`, `Set()`
+- `output.renderer.converters` support
+- Property modifiers: `local`, `hidden`, `const`, `abstract`, `fixed`
+- Rich error diagnostics with source context via [miette](https://crates.io/crates/miette)
+
+## When to use pklr
+
+Use pklr when you want to evaluate Pkl configuration files from within a Rust application without shelling out to the `pkl` CLI. Common use cases include:
+
+- Build tools and task runners that read `.pkl` config files
+- Applications that ship Pkl as their configuration format
+- Any context where spawning a subprocess is undesirable or impossible
+
+## Requirements
+
+<Note>
+pklr requires **Rust 1.88** (MSRV) and the **Tokio** async runtime. All public evaluation functions are `async`.
+</Note>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="bolt" href="/quickstart">
+    Evaluate your first Pkl file in minutes.
+  </Card>
+  <Card title="Installation" icon="box" href="/installation">
+    Add pklr to your Cargo project.
+  </Card>
+  <Card title="Evaluating files" icon="file" href="/guides/evaluating-files">
+    Learn the full evaluation API.
+  </Card>
+  <Card title="API reference" icon="code" href="/api/eval-to-json">
+    Browse all public functions and types.
+  </Card>
+</CardGroup>

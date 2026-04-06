@@ -1,0 +1,140 @@
+---
+title: "analyze_imports"
+description: "Extract all transitive local file dependencies from a Pkl file"
+---
+
+Statically analyze a `.pkl` file and return the paths of all local files it imports, including imports of those imports (transitive). This function does not evaluate the Pkl source — it only lexes it to extract import URIs.
+
+## `analyze_imports`
+
+```rust
+pub fn analyze_imports(path: &Path) -> Result<Vec<std::path::PathBuf>>
+```
+
+<Note>
+  This function is synchronous. It does not require an async runtime.
+</Note>
+
+### Parameters
+
+<ParamField path="path" type="&Path" required>
+  Path to the root `.pkl` file to analyze. Import paths in the file are resolved relative to this
+  file's parent directory.
+</ParamField>
+
+### Return value
+
+Returns `Result<Vec<PathBuf>>` — a flat list of resolved absolute-or-relative `PathBuf`s for every local import found transitively. Each entry corresponds to an actual file on disk (or a glob-expanded match).
+
+---
+
+## Behavior
+
+### Handled import forms
+
+`analyze_imports` handles all import syntaxes that reference local files:
+
+| Import syntax | Behavior |
+|---|---|
+| `import "relative/path.pkl"` | Resolved relative to the importing file's directory |
+| `import "file:///absolute/path.pkl"` | The `file://` prefix is stripped; path used as-is |
+| `import* "*.pkl"` | Glob pattern expanded to all matching files in the base directory |
+
+### What is NOT resolved
+
+<Warning>
+  `analyze_imports` only returns **local file** dependencies. The following import types are
+  silently ignored:
+
+  - `https://` and `http://` remote imports
+  - `package://` package imports
+
+  If your build system depends on remote assets, you must handle those separately.
+</Warning>
+
+### Use cases
+
+<CardGroup cols={2}>
+  <Card title="Build system dependency tracking" icon="hammer">
+    Pass the returned paths as inputs to your build rule so it reruns whenever any transitive
+    dependency changes.
+  </Card>
+  <Card title="Hot-reload watching" icon="eye">
+    Watch the returned file list for changes and trigger re-evaluation when any dependency is
+    modified.
+  </Card>
+</CardGroup>
+
+---
+
+## Example
+
+```rust
+use std::path::Path;
+use pklr::analyze_imports;
+
+fn main() -> pklr::Result<()> {
+    let path = Path::new("config/app.pkl");
+    let deps = analyze_imports(path)?;
+
+    println!("Dependencies of {}:", path.display());
+    for dep in &deps {
+        println!("  {}", dep.display());
+    }
+
+    Ok(())
+}
+```
+
+Example output for a file that imports two modules, one of which imports another:
+
+```
+Dependencies of config/app.pkl:
+  config/database.pkl
+  config/server.pkl
+  config/tls.pkl
+```
+
+---
+
+## Build system integration
+
+The following example shows how to use `analyze_imports` as the dependency discovery step in a simple build system or task runner:
+
+```rust
+use std::path::{Path, PathBuf};
+use pklr::analyze_imports;
+
+/// Returns true if any dependency of `root` is newer than `output`.
+fn needs_rebuild(root: &Path, output: &Path) -> pklr::Result<bool> {
+    if !output.exists() {
+        return Ok(true);
+    }
+
+    let output_mtime = output.metadata()?.modified()?;
+
+    // Check the root file itself
+    let mut files: Vec<PathBuf> = vec![root.to_path_buf()];
+
+    // Add all transitive local dependencies
+    files.extend(analyze_imports(root)?);
+
+    for file in files {
+        if let Ok(meta) = file.metadata() {
+            if let Ok(mtime) = meta.modified() {
+                if mtime > output_mtime {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+
+    Ok(false)
+}
+```
+
+<Tip>
+  To watch dependencies for hot-reload, call `analyze_imports` once at startup, register the
+  returned paths with a file watcher (such as `notify`), and re-call `analyze_imports` after each
+  change to pick up any newly added imports.
+</Tip>

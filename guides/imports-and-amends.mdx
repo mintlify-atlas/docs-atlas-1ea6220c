@@ -1,0 +1,190 @@
+---
+title: "Imports and amends"
+description: "Resolving imports, amends, and extends in Pkl files"
+---
+
+Pkl files can pull in other modules using `import`, `amends`, and `extends`. pklr resolves all three automatically during evaluation.
+
+## How `import` works
+
+An `import` statement binds a module to a name in the current scope. After evaluation the bound name holds the imported module's top-level object as a `pklr::Value`:
+
+```pkl imports.pkl
+import "pkl/Builtins.pkl"
+import "shared/steps.pkl" as SharedSteps
+```
+
+pklr binds `Builtins` to the value of `pkl/Builtins.pkl` and `SharedSteps` to the value of `shared/steps.pkl`. The binding name is either the explicit alias (the `as` clause) or the file stem of the imported path.
+
+### Local file imports
+
+Relative paths resolve against the evaluator's base path. The base path is set automatically by `eval_to_json` (parent of the file you pass) and can be set manually with `set_base_path` when using `Evaluator` directly:
+
+```pkl
+// hk.pkl — both imports resolve relative to the directory that contains hk.pkl
+import "pkl/Builtins.pkl"
+import "shared/lint-steps.pkl"
+```
+
+```rust
+use pklr::Evaluator;
+use std::path::Path;
+
+let mut ev = Evaluator::new();
+ev.set_base_path(Path::new("/home/user/project"));
+
+let source = std::fs::read_to_string("hk.pkl")?;
+let value = ev.eval_source(&source, Path::new("hk.pkl")).await?;
+```
+
+If the imported file does not exist on disk, pklr returns `Error::ImportNotFound`.
+
+### Glob imports
+
+The `import*` syntax imports every file that matches a pattern and binds them as an object keyed by relative path:
+
+```pkl
+import* "steps/*.pkl" as AllSteps
+```
+
+pklr expands the glob against the base path and evaluates each matching file. Each entry in `AllSteps` is keyed by the relative path of the matched file (e.g., `"steps/lint.pkl"`).
+
+<Note>
+Glob patterns using the `://` scheme (HTTP, package) bind an empty mapping — only local file globs are expanded.
+</Note>
+
+## How `amends` works
+
+`amends` loads a base module and merges the current module's properties on top of it. The result is a single object containing all properties from the base, overridden by any properties declared in the amending file:
+
+```pkl config.pkl
+amends "base/Config.pkl"
+
+// Override a single field — all other fields come from base/Config.pkl.
+fail_fast = false
+```
+
+`amends` also injects the class definitions from the base module into the current scope, so you can instantiate types like `Step` or `Group` declared in the base:
+
+```pkl hk.pkl
+amends "pkl/Config.pkl"
+import "pkl/Builtins.pkl"
+
+local linters = new Mapping<String, Step | Group> {
+    ["dbg"] = new Step {
+        glob = "**/*.rs"
+        check = "! rg -e 'dbg!' {{files}}"
+    }
+}
+```
+
+Here `Step` is defined in `pkl/Config.pkl` and is available because `hk.pkl` amends it.
+
+### `amends` with package URIs
+
+`amends` accepts the same URI schemes as `import` including `package://`:
+
+```pkl
+// amends a module from a versioned GitHub release package
+amends "package://github.com/jdx/hk/releases/download/v1.39.0/hk@1.39.0#/Config.pkl"
+```
+
+pklr downloads the release zip, extracts it to a temporary directory, and evaluates the specified entry file as the base module.
+
+## How `extends` works
+
+`extends` is similar to `amends` but is used on class bodies rather than modules. When pklr encounters an `extends` clause it loads the named class as the prototype and merges the current class definition on top of it.
+
+## The `analyze_imports` function
+
+`analyze_imports` extracts all transitive local file dependencies from a Pkl file without evaluating it. This is useful for build systems and watch tools that need to know which files to invalidate when a dependency changes:
+
+```rust
+use pklr::analyze_imports;
+use std::path::Path;
+
+fn main() -> pklr::Result<()> {
+    let deps = analyze_imports(Path::new("hk.pkl"))?;
+    for dep in deps {
+        println!("{}", dep.display());
+    }
+    Ok(())
+}
+```
+
+`analyze_imports` uses the lexer and the fast `collect_imports` parser pass — it does not evaluate any expressions. It expands glob patterns to real files on disk and returns the results as `Vec<PathBuf>`.
+
+<Note>
+`analyze_imports` only returns **local file** dependencies. HTTP, package, and `pkl:` standard-library imports are skipped.
+</Note>
+
+The underlying `collect_imports` function is also available directly from the parser if you already have tokens:
+
+```rust
+use pklr::lexer::lex;
+use pklr::parser::collect_imports;
+
+let src = r#"
+amends "pkl/Config.pkl"
+import "pkl/Builtins.pkl"
+"#;
+
+let tokens = lex(src)?;
+let imports = collect_imports(&tokens);
+// imports == ["pkl/Config.pkl", "pkl/Builtins.pkl"]
+```
+
+`collect_imports` includes both `import` and `amends` URIs.
+
+## Import caching
+
+Each `Evaluator` instance keeps an in-memory cache of evaluated files keyed by canonical path. When the same file is imported from multiple places in the graph, it is evaluated exactly once:
+
+```
+hk.pkl
+  imports pkl/Builtins.pkl   ← evaluated, cached
+  imports shared/steps.pkl   ← evaluated, cached
+    imports pkl/Builtins.pkl ← cache hit, no re-evaluation
+```
+
+Before a file begins evaluating, pklr inserts an empty-object placeholder into the cache. If a circular import is encountered, the placeholder is returned instead of looping infinitely. The placeholder is replaced with the real value once evaluation completes.
+
+## Real-world example: the hk.pkl fixture
+
+The project's own `hk.pkl` config demonstrates `amends`, `import`, spread (`...`), and local variables together:
+
+```pkl tests/fixtures/hk.pkl
+// amends "package://github.com/jdx/hk/releases/download/v1.39.0/hk@1.39.0#/Config.pkl"
+amends "pkl/Config.pkl"
+import "pkl/Builtins.pkl"
+
+local linters = new Mapping<String, Step | Group> {
+    ["actionlint"] = Builtins.actionlint
+    ["cargo-fmt"]  = Builtins.cargo_fmt
+    ["dbg"] = new Step {
+        glob  = "**/*.rs"
+        check = "! rg -e 'dbg!' {{files}}"
+    }
+}
+
+hooks = new {
+    ["pre-commit"] {
+        fix   = true
+        stash = "git"
+        steps = new {
+            ["prelint"] {
+                check     = "mise run prelint"
+                exclusive = true
+            }
+            ...linters
+        }
+    }
+    ["pre-push"] {
+        steps = linters
+    }
+}
+
+warnings = List("missing-profiles")
+```
+
+The `...linters` spread inlines all entries from the `linters` mapping into the `steps` object.

@@ -1,0 +1,194 @@
+---
+title: "Evaluating Pkl files"
+description: "How to load and evaluate .pkl configuration files"
+---
+
+The primary output of pklr is a `serde_json::Value` produced by evaluating a `.pkl` source file. There are several entry points depending on how much control you need.
+
+## Simple path evaluation
+
+`eval_to_json` is the one-call entry point. Pass a `&Path` and get back a `serde_json::Value`:
+
+```rust
+use pklr::eval_to_json;
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let json = eval_to_json(Path::new("config.pkl")).await?;
+    println!("{}", json);
+    Ok(())
+}
+```
+
+The function reads the file, resolves all imports relative to its parent directory, evaluates every expression, and returns the top-level object as JSON.
+
+### Accessing values
+
+`serde_json::Value` supports indexing by string key and by integer position:
+
+```rust
+let json = eval_to_json(Path::new("config.pkl")).await?;
+
+// String field
+let host = json["host"].as_str().unwrap_or("localhost");
+
+// Nested object
+let db_url = json["database"]["url"].as_str().unwrap_or("");
+
+// List element
+let first_tag = json["tags"][0].as_str().unwrap_or("");
+
+// Numeric field
+let port = json["port"].as_u64().unwrap_or(8080);
+```
+
+When a key is missing, `serde_json::Value` returns `Value::Null` rather than panicking.
+
+## Using `Evaluator` directly
+
+For more control — setting a custom base path, reusing connection state across multiple files, or post-processing values before serializing to JSON — construct an `Evaluator` directly:
+
+```rust
+use pklr::Evaluator;
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let mut evaluator = Evaluator::new();
+
+    // All relative imports in the source resolve against this directory.
+    evaluator.set_base_path(Path::new("/etc/myapp"));
+
+    let source = std::fs::read_to_string("config.pkl")?;
+    let value = evaluator.eval_source(&source, Path::new("config.pkl")).await?;
+
+    // value is pklr::Value — convert to serde_json::Value when ready.
+    let json = value.to_json();
+    println!("{}", json);
+
+    Ok(())
+}
+```
+
+### `set_base_path`
+
+`set_base_path` controls the directory used to resolve relative `import` and `amends` URIs. If you call `eval_to_json`, the base path is set automatically to the parent directory of the file you pass in. When calling `eval_source` manually, set it yourself so imports resolve correctly.
+
+```rust
+// Resolve imports relative to /etc/myapp even if the source string
+// was read from elsewhere.
+evaluator.set_base_path(Path::new("/etc/myapp"));
+```
+
+## The `Value` enum
+
+`eval_source` returns `pklr::Value`, not `serde_json::Value`. `Value` is an enum with one variant per Pkl type:
+
+```rust
+pub enum Value {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+    Object(IndexMap<String, Value>, Option<Arc<ObjectSource>>),
+    List(Vec<Value>),
+    Lambda(Vec<String>, Expr, IndexMap<String, Value>),
+}
+```
+
+You can inspect the intermediate `Value` before converting:
+
+```rust
+use pklr::{Value, Evaluator};
+use std::path::Path;
+
+async fn print_keys(path: &Path) -> pklr::Result<()> {
+    let source = std::fs::read_to_string(path)?;
+    let mut evaluator = Evaluator::new();
+    evaluator.set_base_path(path.parent().unwrap_or(Path::new(".")));
+
+    let value = evaluator.eval_source(&source, path).await?;
+
+    if let Value::Object(map, _) = &value {
+        for key in map.keys() {
+            println!("{key}");
+        }
+    }
+
+    Ok(())
+}
+```
+
+`Object` preserves insertion order via `IndexMap`, matching the order properties appear in the `.pkl` source.
+
+## Two-step: `eval_source` then `to_json`
+
+`eval_to_json` is implemented as a three-step pipeline you can replicate manually when you need an intermediate step:
+
+```rust
+use pklr::Evaluator;
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let path = Path::new("config.pkl");
+    let source = std::fs::read_to_string(path)
+        .map_err(|e| pklr::Error::Io(path.to_path_buf(), e))?;
+
+    let mut evaluator = Evaluator::new();
+    evaluator.set_base_path(path.parent().unwrap_or(Path::new(".")));
+
+    // Step 1 — parse and evaluate to pklr::Value
+    let value = evaluator.eval_source(&source, path).await?;
+
+    // Step 2 — apply output.renderer.converters declared in the Pkl source
+    let value = evaluator.apply_converters(value).await?;
+
+    // Step 3 — serialize to serde_json::Value
+    let json = value.to_json();
+
+    println!("{}", serde_json::to_string_pretty(&json)?);
+    Ok(())
+}
+```
+
+## `apply_converters`
+
+`apply_converters` runs any converter lambdas declared in the Pkl source under `output.renderer.converters`. Converters map a Pkl class name to a transformation function, allowing type-specific post-processing before the value is serialized.
+
+<Note>
+`eval_to_json` and `eval_to_json_with_options` call `apply_converters` for you. You only need to call it manually when using `eval_source` directly and the Pkl file may declare converters.
+</Note>
+
+```rust
+// After eval_source, before to_json:
+let value = evaluator.apply_converters(value).await?;
+let json = value.to_json();
+```
+
+If no converters are declared in the source, `apply_converters` is a no-op and returns the value unchanged.
+
+## Complete example
+
+The following mirrors what the integration tests do — evaluate a source string with `amends`, local variables, and a nested object:
+
+```rust
+use pklr::Evaluator;
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let mut ev = Evaluator::new();
+    let path = Path::new("hk.pkl");
+    let val = ev.eval_source(src, path).await?;
+    let json = val.to_json();
+
+    assert_eq!(json["default_branch"], "hello");
+    assert_eq!(json["hooks"]["pre-commit"]["fix"], true);
+    assert_eq!(json["warnings"][0], "missing-profiles");
+
+    Ok(())
+}
+```

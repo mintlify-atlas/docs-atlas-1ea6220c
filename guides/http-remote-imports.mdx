@@ -1,0 +1,189 @@
+---
+title: "HTTP and remote imports"
+description: "Fetching remote Pkl modules via HTTP, HTTPS, and package:// URIs"
+---
+
+pklr fetches remote Pkl modules over HTTP and HTTPS and resolves versioned release packages via `package://` URIs — no separate Pkl CLI binary required.
+
+## HTTP and HTTPS imports
+
+Any `import` or `amends` URI starting with `http://` or `https://` is fetched at evaluation time:
+
+```pkl
+import "https://example.com/shared/config.pkl"
+```
+
+pklr sends a GET request, parses the response body as Pkl source, and evaluates it in the same way as a local file. The result is bound to the import alias (or the file stem of the URL if no `as` clause is given).
+
+## Package imports
+
+`package://` URIs reference a specific file inside a versioned release archive. The format is:
+
+```
+package://<host>/<owner>/<repo>/releases/download/<tag>/<name>@<version>#/<path>
+```
+
+For example, the integration tests use:
+
+```pkl
+amends "pkg://github.com/jdx/hk/releases/download/v1.0.0/hk@1.0.0#/Config.pkl"
+```
+
+### How packages work
+
+When pklr encounters a `package://` URI it:
+
+<Steps>
+  <Step title="Derives the zip URL">
+    Constructs the download URL for the release zip from the URI. For GitHub releases this is the `.zip` asset attached to the tag.
+  </Step>
+  <Step title="Downloads and extracts the zip">
+    Fetches the zip archive via HTTP, extracts it to a temporary directory, and caches the extracted path keyed by zip URL. Subsequent imports from the same package reuse the already-extracted directory.
+  </Step>
+  <Step title="Evaluates the fragment path">
+    The fragment (`#/Config.pkl`) identifies the file inside the zip to evaluate. pklr reads that file from the temp directory and evaluates it as a local file.
+  </Step>
+</Steps>
+
+<Note>
+Package extraction is per-`Evaluator` instance. Each new evaluator downloads and extracts packages fresh. Reuse an `Evaluator` across multiple evaluations to benefit from the extraction cache.
+</Note>
+
+## Using a custom HTTP client
+
+By default pklr creates a `reqwest::Client` with default settings. Pass a custom client to control proxy settings, CA certificates, timeouts, and connection pool behavior.
+
+pklr re-exports `reqwest` so you can build a client without adding it as a direct dependency:
+
+```rust
+use pklr::{eval_to_json_with_client, reqwest};
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap();
+
+    let json = eval_to_json_with_client(Path::new("config.pkl"), Some(client)).await?;
+    println!("{}", json);
+    Ok(())
+}
+```
+
+For proxy or custom CA certificate configuration, build the client with `reqwest::ClientBuilder` using `rustls-tls`:
+
+```toml Cargo.toml
+[dependencies]
+pklr  = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+```
+
+```rust
+use pklr::{eval_to_json_with_options, EvalOptions, reqwest};
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let cert_pem = std::fs::read("internal-ca.pem")?;
+    let cert = reqwest::Certificate::from_pem(&cert_pem).unwrap();
+
+    let client = reqwest::Client::builder()
+        .add_root_certificate(cert)
+        .https_only(true)
+        .build()
+        .unwrap();
+
+    let options = EvalOptions {
+        client: Some(client),
+        ..Default::default()
+    };
+
+    let json = eval_to_json_with_options(Path::new("config.pkl"), options).await?;
+    println!("{}", json);
+    Ok(())
+}
+```
+
+### Setting the client on `Evaluator`
+
+When using `Evaluator` directly, call `set_http_client`:
+
+```rust
+use pklr::{Evaluator, reqwest};
+use std::path::Path;
+
+let client = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(10))
+    .build()
+    .unwrap();
+
+let mut ev = Evaluator::new();
+ev.set_http_client(client);
+ev.set_base_path(Path::new("."));
+
+let source = std::fs::read_to_string("config.pkl")?;
+let value = ev.eval_source(&source, Path::new("config.pkl")).await?;
+```
+
+## HTTP URL rewrite rules
+
+Rewrite rules redirect HTTP requests from one URL prefix to another. The primary use case is routing package downloads through an internal mirror so builds work in air-gapped or proxy-restricted environments.
+
+### Rule format
+
+Each rule is a `"source_prefix=target_prefix"` string, matching the format of the Pkl CLI's `--http-rewrite` flag:
+
+```
+https://github.com/=https://mirror.internal.example.com/github/
+```
+
+When pklr fetches a URL that starts with `source_prefix`, the prefix is replaced with `target_prefix`. If multiple rules match, the **longest matching prefix wins**.
+
+### Setting rewrites via `EvalOptions`
+
+```rust
+use pklr::{eval_to_json_with_options, EvalOptions};
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let options = EvalOptions {
+        http_rewrites: vec![
+            // Route all GitHub downloads to an internal mirror.
+            "https://github.com/=https://mirror.internal.example.com/github/".to_string(),
+            // A more specific rule for a particular org takes precedence.
+            "https://github.com/jdx/=https://artifacts.internal.example.com/jdx/".to_string(),
+        ],
+        ..Default::default()
+    };
+
+    // package:// imports in config.pkl will be fetched from the internal mirror.
+    let json = eval_to_json_with_options(Path::new("config.pkl"), options).await?;
+    println!("{}", json);
+    Ok(())
+}
+```
+
+### Setting rewrites on `Evaluator`
+
+```rust
+use pklr::eval::Evaluator;
+use std::path::Path;
+
+let mut ev = Evaluator::new();
+ev.set_http_rewrites(&[
+    "https://github.com/=https://mirror.internal.example.com/github/".to_string(),
+]);
+```
+
+<Warning>
+Malformed rules (missing `=`) and rules with an empty source prefix are logged to stderr and ignored. A rule like `"=https://mirror.example.com"` has an empty source prefix and will be discarded.
+</Warning>
+
+## HTTP caching
+
+Each `Evaluator` instance maintains an in-memory cache of fetched HTTP sources, keyed by the (possibly rewritten) URL. Within a single evaluation, the same URL is never fetched twice. This cache covers both plain HTTP imports and the package zip downloads.
+
+The cache is not shared across `Evaluator` instances. Create a single `Evaluator` and reuse it across multiple `eval_source` calls to maximize cache hits when evaluating several files that share remote dependencies.

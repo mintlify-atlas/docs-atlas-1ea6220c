@@ -1,0 +1,215 @@
+---
+title: "Objects and mappings"
+description: "Pkl objects, mappings, lists, and sets"
+---
+
+## Property assignment
+
+Assign named properties with `=` inside a block:
+
+```pkl
+server {
+    host  = "localhost"
+    port  = 8080
+    debug = false
+}
+```
+
+```json
+{
+  "server": { "host": "localhost", "port": 8080, "debug": false }
+}
+```
+
+## Nested objects
+
+Objects can nest arbitrarily:
+
+```pkl
+outer {
+    inner {
+        value = 42
+    }
+}
+```
+
+```json
+{ "outer": { "inner": { "value": 42 } } }
+```
+
+## Dynamic string keys
+
+Use bracket notation for keys that are not valid identifiers or are computed at runtime:
+
+```pkl
+data {
+    ["my-key"] = "value"
+}
+```
+
+```json
+{ "data": { "my-key": "value" } }
+```
+
+A bracket entry can have a nested body instead of a `=` value:
+
+```pkl
+data {
+    ["my-key"] {
+        nested = true
+    }
+}
+```
+
+```json
+{ "data": { "my-key": { "nested": true } } }
+```
+
+## `new Mapping {}`
+
+Use `new Mapping` to create an explicit mapping:
+
+```pkl
+x = new Mapping {
+    ["a"] = 1
+    ["b"] = 2
+}
+```
+
+```json
+{ "x": { "a": 1, "b": 2 } }
+```
+
+`Mapping` and `Listing` accept optional generic type parameters:
+
+```pkl
+x = new Mapping<String, String> {
+    ["a"] = "hello"
+    ["b"] = "world"
+}
+```
+
+## Lists
+
+Create a list with `List()` or a `new Listing {}` body:
+
+```pkl
+nums    = List(1, 2, 3)
+strings = new Listing {
+    "a"
+    "b"
+    "c"
+}
+```
+
+```json
+{
+  "nums": [1, 2, 3],
+  "strings": ["a", "b", "c"]
+}
+```
+
+Concatenate two lists with `+`:
+
+```pkl
+combined = List(1, 2) + List(3, 4)
+```
+
+```json
+{ "combined": [1, 2, 3, 4] }
+```
+
+## Sets
+
+`Set()` deduplicates its arguments, preserving the order of first occurrence:
+
+```pkl
+nums    = Set(1, 2, 3, 2, 1)
+letters = Set("b", "a", "c", "a")
+```
+
+```json
+{
+  "nums": [1, 2, 3],
+  "letters": ["b", "a", "c"]
+}
+```
+
+<Note>
+Sets serialize as JSON arrays. There is no dedicated JSON set type.
+</Note>
+
+## Spread operator
+
+Use `...expr` to merge all entries from another object or mapping into the current body:
+
+```pkl
+local base = new Mapping {
+    ["a"] = 1
+    ["b"] = 2
+}
+
+x {
+    ...base
+    ["c"] = 3
+}
+```
+
+```json
+{ "x": { "a": 1, "b": 2, "c": 3 } }
+```
+
+## Local variables
+
+`local` variables are scoped to the current module or object and are never written to the output:
+
+```pkl
+local greeting = "hello"
+local message  = greeting + " world"
+
+x = message
+```
+
+```json
+{ "x": "hello world" }
+```
+
+<Tip>
+Use `local` for intermediate values. Use `hidden` when you want a property that belongs to an object's structure but should not appear in the serialized output.
+</Tip>
+
+## Object amendment
+
+Amend an existing object with `(base) { … }`. Properties in the body override matching keys; all others are inherited. Dependent properties are re-evaluated (late binding).
+
+```pkl
+local base = new Mapping {
+    ["check"] = "echo hello"
+    ["fix"]   = "echo fix"
+}
+
+x = (base) {
+    ["check"] = "echo override"
+}
+```
+
+```json
+{ "x": { "check": "echo override", "fix": "echo fix" } }
+```
+
+Late binding works for named properties too:
+
+```pkl
+local base = new {
+    name     = "world"
+    greeting = "Hello, \(name)!"
+}
+
+result = (base) {
+    name = "Pkl"
+}
+```
+
+```json
+{ "result": { "name": "Pkl", "greeting": "Hello, Pkl!" } }
+```

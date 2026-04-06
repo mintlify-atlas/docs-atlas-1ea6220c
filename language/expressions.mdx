@@ -1,0 +1,271 @@
+---
+title: "Expressions"
+description: "Operators, control flow, and lambdas in Pkl"
+---
+
+## Arithmetic
+
+| Operator | Name | Example | Result |
+|----------|------|---------|--------|
+| `+`  | addition          | `2 + 3`    | `5`    |
+| `-`  | subtraction       | `10 - 3`   | `7`    |
+| `*`  | multiplication    | `4 * 5`    | `20`   |
+| `/`  | division          | `10 / 3`   | `3` (integer when both operands are `Int`) |
+| `~/` | integer division  | `7 ~/ 2`   | `3`    |
+| `**` | exponentiation    | `2 ** 10`  | `1024` |
+| `%`  | modulo            | `10 % 3`   | `1`    |
+
+```pkl
+intDiv = 7 ~/ 2
+power  = 2 ** 10
+mod    = 10 % 3
+```
+
+```json
+{ "intDiv": 3, "power": 1024, "mod": 1 }
+```
+
+Standard precedence applies: `**` binds tightest, then `*`/`/`/`~/`/`%`, then `+`/`-`. `**` is right-associative:
+
+```pkl
+a = 2 + 3 * 4     // 14
+b = (2 + 3) * 4   // 20
+c = 2 ** 3 ** 2   // 512  (right-associative: 2 ** 9)
+```
+
+<Warning>
+Integer division by zero (`1 / 0`, `7 ~/ 0`, `1 % 0`) is a runtime error. Integer exponentiation with a negative exponent (`2 ** -1`) is also an error; use float operands (`2.0 ** -1.0`) instead.
+</Warning>
+
+## Comparison
+
+```pkl
+a = 1 == 1   // true
+b = 1 != 2   // true
+c = 1 < 2    // true
+d = 2 > 1    // true
+```
+
+All six comparison operators are supported: `==`, `!=`, `<`, `<=`, `>`, `>=`.
+
+## Logical
+
+```pkl
+a = true && false   // false
+b = true || false   // true
+c = !false          // true
+```
+
+## Null-safe operators
+
+### `??` — null coalescing
+
+Returns the left side if it is not `null`; otherwise returns the right side:
+
+```pkl
+a = "hello" ?? "default"
+b = null    ?? "default"
+```
+
+```json
+{ "a": "hello", "b": "default" }
+```
+
+### `?.` — null-safe access
+
+Accesses a field only when the receiver is not `null`. Returns `null` if the receiver is `null`:
+
+```pkl
+local x = null
+result = x?.name ?? "default"
+```
+
+```json
+{ "result": "default" }
+```
+
+### `!!` — non-null assertion
+
+Asserts the value is not `null`. Fails with "non-null assertion failed" if it is:
+
+```pkl
+local x = 42
+y = x!!   // 42
+```
+
+## Pipe operator `|>`
+
+`|>` passes a value as the sole argument to a single-parameter function:
+
+```pkl
+local double = (x) -> x * 2
+local addOne = (x) -> x + 1
+
+result = 5 |> double |> addOne
+```
+
+```json
+{ "result": 11 }
+```
+
+<Note>
+The pipe operator only works with single-parameter lambdas. Using it with a multi-parameter function is a runtime error.
+</Note>
+
+## If-else expressions
+
+`if`/`else` is an expression, not a statement:
+
+```pkl
+local n = 10
+x = if (n > 5) "big" else "small"
+```
+
+```json
+{ "x": "big" }
+```
+
+## Let expressions
+
+`let` binds a name to a value within a scoped expression:
+
+```pkl
+x = let (a = 1) let (b = 2) a + b
+```
+
+```json
+{ "x": 3 }
+```
+
+## Lambda expressions
+
+Write lambdas as `(params) -> body`. Call them with `.apply(…)` or pass them to higher-order methods:
+
+```pkl
+local double = (x) -> x * 2
+local add    = (a, b) -> a + b
+
+r1 = double.apply(5)
+r2 = add.apply(3, 4)
+```
+
+```json
+{ "r1": 10, "r2": 7 }
+```
+
+Lambdas capture their enclosing scope (closure):
+
+```pkl
+local multiplier = 3
+local mul        = (x) -> x * multiplier
+
+result = mul.apply(5)
+```
+
+```json
+{ "result": 15 }
+```
+
+Lambdas are commonly used with list methods:
+
+```pkl
+local items = List(1, 2, 3, 4, 5)
+
+doubled = items.map((n) -> n * 2)
+evens   = items.filter((n) -> n > 2)
+sum     = items.fold(0, (acc, n) -> acc + n)
+```
+
+```json
+{
+  "doubled": [2, 4, 6, 8, 10],
+  "evens":   [3, 4, 5],
+  "sum":     15
+}
+```
+
+## `read()` and `read?()`
+
+`read("uri")` reads a resource and returns it as a string. `read?("uri")` returns `null` instead of failing when the resource is unavailable.
+
+```pkl
+x = read("env:PKLR_TEST_VAR")
+```
+
+```json
+{ "x": "hello_pklr" }
+```
+
+`read?` is useful for optional configuration:
+
+```pkl
+host = read?("env:DEFINITELY_NOT_SET") ?? "localhost"
+```
+
+```json
+{ "host": "localhost" }
+```
+
+Use `read()` inside string interpolation:
+
+```pkl
+x = "hello \(read("env:PKLR_NAME"))"
+```
+
+## `is` / `as` type operators
+
+`expr is Type` checks whether the value matches the type:
+
+```pkl
+local x = 42
+
+a = x is Int       // true
+b = x is Number    // true (Int is a subtype of Number)
+c = x is String    // false
+d = x is Any       // true
+```
+
+Nullable and union types:
+
+```pkl
+local n = null
+
+a = n is Null      // true
+b = n is String?   // true
+c = n is String    // false
+
+local y = 42
+d = y is String|Int   // true
+```
+
+`expr as Type` returns the value if it matches or fails with "cannot cast":
+
+```pkl
+result = 42 as Int      // 42
+// "hello" as Int fails: "cannot cast"
+
+local x = null
+safe = x as String?     // null — nullable cast never fails
+```
+
+### Constrained types
+
+Both `is` and `as` accept inline constraints. Inside a constraint, `this` refers to the value being tested and value-properties like `length` are in scope:
+
+```pkl
+local x = 8080
+local s = "hi"
+
+a = x is Int(this >= 1 && this <= 65535)   // true
+b = s is String(length <= 5)               // true
+c = s is String(!isEmpty)                  // true
+```
+
+Type aliases can encapsulate constraints:
+
+```pkl
+typealias PositiveInt = Int(this > 0)
+
+a = 42 is PositiveInt    // true
+b = -1 is PositiveInt    // false
+```

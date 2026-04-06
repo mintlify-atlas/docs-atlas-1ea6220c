@@ -1,0 +1,116 @@
+---
+title: "Installation"
+description: "Add pklr to your Rust project"
+---
+
+## Add to Cargo.toml
+
+Add pklr and Tokio to your `[dependencies]`:
+
+```toml Cargo.toml
+[dependencies]
+pklr  = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+```
+
+If you only need the single-threaded Tokio runtime, `rt` is sufficient instead of `rt-multi-thread`. The `macros` feature enables `#[tokio::main]`.
+
+<Note>
+The current release is **0.4.0**. Check [crates.io/crates/pklr](https://crates.io/crates/pklr) for the latest version.
+</Note>
+
+## MSRV
+
+pklr requires **Rust 1.88** or later. To enforce this in your own project, set `rust-version` in your `Cargo.toml`:
+
+```toml Cargo.toml
+[package]
+name         = "my-app"
+version      = "0.1.0"
+edition      = "2024"
+rust-version = "1.88"
+```
+
+## Runtime requirement
+
+All public evaluation functions in pklr are `async`. You must run them inside a Tokio runtime. The simplest setup is the `#[tokio::main]` macro:
+
+```rust src/main.rs
+#[tokio::main]
+async fn main() -> pklr::Result<()> {
+    let json = pklr::eval_to_json(std::path::Path::new("config.pkl")).await?;
+    println!("{}", json);
+    Ok(())
+}
+```
+
+If you are calling pklr from a synchronous context, create a runtime manually:
+
+```rust
+let rt  = tokio::runtime::Runtime::new().unwrap();
+let json = rt.block_on(pklr::eval_to_json(std::path::Path::new("config.pkl")))?;
+```
+
+## Dependencies
+
+pklr brings in the following crates:
+
+| Crate            | Purpose                                              |
+| ---------------- | ---------------------------------------------------- |
+| `indexmap`       | Ordered map for preserving Pkl object key order      |
+| `miette`         | Rich error diagnostics with source context           |
+| `serde_json`     | JSON output type (`serde_json::Value`)               |
+| `thiserror`      | Error type derive macros                             |
+| `async-recursion`| Recursive async evaluation support                   |
+| `reqwest`        | HTTP/HTTPS and `package://` remote import fetching   |
+| `tokio`          | Async runtime                                        |
+| `zip`            | Extracting Pkl package archives                      |
+
+### reqwest re-export
+
+pklr re-exports `reqwest` as `pklr::reqwest`. If you need to build a custom HTTP client (for proxy settings, CA certificates, or timeouts) you can use it directly without adding `reqwest` as a separate dependency:
+
+```toml Cargo.toml
+[dependencies]
+pklr  = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# No separate reqwest needed — use pklr::reqwest
+```
+
+```rust
+let client = pklr::reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(30))
+    .build()
+    .unwrap();
+
+let options = pklr::EvalOptions {
+    client: Some(client),
+    ..Default::default()
+};
+
+let json = pklr::eval_to_json_with_options(
+    std::path::Path::new("config.pkl"),
+    options,
+).await?;
+```
+
+## Feature flags
+
+pklr has no optional Cargo feature flags. All capabilities are included by default.
+
+## Verify the installation
+
+Add a smoke test to confirm everything compiles and links:
+
+```rust src/main.rs
+#[tokio::main]
+async fn main() {
+    println!("pklr ready");
+}
+```
+
+```bash
+cargo build
+```
+
+If the build succeeds, pklr is installed correctly.

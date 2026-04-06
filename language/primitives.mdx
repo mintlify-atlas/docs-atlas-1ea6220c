@@ -1,0 +1,165 @@
+---
+title: "Primitives"
+description: "Pkl primitive types supported by pklr"
+---
+
+## Integers
+
+Pkl integers are 64-bit signed values. You can write them in decimal, hexadecimal, octal, or binary. Use underscores anywhere as a readability separator.
+
+```pkl
+decimal     = 42
+negative    = -7
+hex         = 0xFF
+octal       = 0o77
+binary      = 0b1010
+underscored = 1_000_000
+```
+
+```json
+{
+  "decimal": 42,
+  "negative": -7,
+  "hex": 255,
+  "octal": 63,
+  "binary": 10,
+  "underscored": 1000000
+}
+```
+
+## Floats
+
+Floats support a decimal point and scientific notation (`e` exponent).
+
+```pkl
+basic      = 1.5
+scientific = 1e3
+```
+
+```json
+{
+  "basic": 1.5,
+  "scientific": 1000.0
+}
+```
+
+## NaN and Infinity
+
+Pkl provides `NaN`, `Infinity`, and `-Infinity` as built-in identifiers.
+
+```pkl
+notANumber = NaN
+positive   = Infinity
+negative   = -Infinity
+```
+
+```json
+{
+  "notANumber": null,
+  "positive": null,
+  "negative": null
+}
+```
+
+<Warning>
+JSON has no representation for `NaN` or `Infinity`. pklr serializes all three as `null` when converting to JSON.
+</Warning>
+
+`NaN` follows IEEE 754 semantics — it is not equal to itself:
+
+```pkl
+check = NaN == NaN
+```
+
+```json
+{ "check": false }
+```
+
+## Booleans
+
+```pkl
+yes = true
+no  = false
+```
+
+```json
+{ "yes": true, "no": false }
+```
+
+## Null
+
+```pkl
+x = null
+```
+
+```json
+{ "x": null }
+```
+
+## Strings
+
+### Basic strings
+
+Strings are double-quoted and support standard escape sequences (`\n`, `\t`, `\\`, `\"`) and Unicode escapes (`\u{…}`).
+
+```pkl
+greeting = "hello world"
+escaped  = "a\nb\tc"
+unicode  = "\u{26} \u{E9} \u{1F600}"
+```
+
+```json
+{
+  "greeting": "hello world",
+  "escaped": "a\nb\tc",
+  "unicode": "& é 😀"
+}
+```
+
+<Warning>
+Unicode escapes require curly braces: `\u{41}` is valid, `\u0041` is not.
+</Warning>
+
+### Multiline strings
+
+Triple-quoted strings (`"""…"""`) strip the indentation that aligns the closing `"""`.
+
+```pkl
+x = """
+  hello
+  world
+  """
+```
+
+```json
+{ "x": "hello\nworld\n" }
+```
+
+### String interpolation
+
+Embed any expression inside `\(…)`:
+
+```pkl
+local name = "world"
+greeting   = "hello \(name)"
+math       = "2 + 2 = \(2 + 2)"
+```
+
+```json
+{
+  "greeting": "hello world",
+  "math": "2 + 2 = 4"
+}
+```
+
+### String concatenation
+
+Use `+` to join strings:
+
+```pkl
+full = "hello" + " " + "world"
+```
+
+```json
+{ "full": "hello world" }
+```
